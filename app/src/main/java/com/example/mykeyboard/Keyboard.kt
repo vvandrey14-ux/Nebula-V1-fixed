@@ -45,7 +45,7 @@ import android.widget.Toast
 import org.json.JSONArray
 import java.io.File
 
-// ---------- Настройки (хранятся на телефоне, не сбрасываются) ----------
+// ---------- Настройки ----------
 
 class Prefs(private val ctx: Context) {
     private val sp = ctx.getSharedPreferences("kb", Context.MODE_PRIVATE)
@@ -68,6 +68,15 @@ class Prefs(private val ctx: Context) {
     var lang: String
         get() = sp.getString("lang", "ru") ?: "ru"
         set(v) { sp.edit().putString("lang", v).apply() }
+    var kbHeight: Int
+        get() = sp.getInt("kbHeight", 276)
+        set(v) { sp.edit().putInt("kbHeight", v).apply() }
+    var keyTextSize: Int
+        get() = sp.getInt("keyTextSize", 21)
+        set(v) { sp.edit().putInt("keyTextSize", v).apply() }
+    var autoFix: Boolean
+        get() = sp.getBoolean("autoFix", true)
+        set(v) { sp.edit().putBoolean("autoFix", v).apply() }
 
     val bgFile: File get() = File(ctx.filesDir, "bg.jpg")
 
@@ -76,8 +85,7 @@ class Prefs(private val ctx: Context) {
         try {
             val a = JSONArray(sp.getString("clips", "[]"))
             for (i in 0 until a.length()) out.add(a.getString(i))
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) {}
         return out
     }
 
@@ -114,7 +122,73 @@ fun vibrate(ctx: Context, ms: Int) {
         } else {
             v.vibrate(ms.toLong())
         }
-    } catch (e: Exception) {
+    } catch (e: Exception) {}
+}
+
+// ---------- Автозамена опечаток ----------
+
+class AutoFix {
+    private val ru = listOf(
+        "привет", "пока", "спасибо", "пожалуйста", "да", "нет", "хорошо", "плохо",
+        "сегодня", "завтра", "вчера", "сейчас", "потом", "здесь", "там", "это", "как",
+        "что", "где", "когда", "почему", "зачем", "можно", "нельзя", "надо", "нужно",
+        "хочу", "буду", "будешь", "есть", "много", "мало", "очень", "просто",
+        "работа", "дом", "телефон", "сообщение", "напиши", "позвони", "подожди",
+        "понял", "поняла", "сделал", "сделала", "иду", "еду", "готово", "ладно",
+        "давай", "нормально", "класс", "супер", "круто", "жаль", "извини",
+        "время", "день", "вечер", "утро", "ночь", "неделя", "месяц", "год",
+        "деньги", "вопрос", "ответ", "правда", "люблю", "скучаю",
+        "здравствуйте", "удачи", "успехов", "пожалуйста", "привет"
+    )
+    private val en = listOf(
+        "hello", "hi", "bye", "thanks", "thank", "please", "yes", "no", "good", "bad",
+        "today", "tomorrow", "yesterday", "now", "later", "here", "there", "this", "that",
+        "how", "what", "where", "when", "why", "can", "cannot", "must", "need", "want",
+        "will", "have", "has", "many", "few", "very", "just", "work", "home", "phone",
+        "message", "write", "call", "wait", "got", "done", "ok", "okay", "let", "go",
+        "fine", "great", "cool", "sorry", "time", "day", "evening", "morning", "night",
+        "week", "month", "year", "money", "question", "answer", "true", "false", "love",
+        "miss", "welcome", "goodbye", "luck", "success"
+    )
+
+    private fun dist(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        val d = Array(m + 1) { IntArray(n + 1) }
+        for (i in 0..m) d[i][0] = i
+        for (j in 0..n) d[0][j] = j
+        for (i in 1..m) {
+            for (j in 1..n) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            }
+        }
+        return d[m][n]
+    }
+
+    fun fix(word: String, lang: String): String? {
+        if (word.length < 3) return null
+        val w = word.lowercase()
+        val dict = if (lang == "ru") ru else en
+        if (dict.contains(w)) return null
+        var best: String? = null
+        var bestD = 99
+        for (d in dict) {
+            val k = dist(w, d)
+            if (k < bestD) {
+                bestD = k
+                best = d
+            }
+        }
+        val limit = when {
+            w.length <= 4 -> 1
+            w.length <= 7 -> 2
+            else -> 2
+        }
+        if (best != null && bestD <= limit) {
+            return best
+        }
+        return null
     }
 }
 
@@ -259,7 +333,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
     }
 
     override fun onMeasure(wm: Int, hm: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(wm), dp(276f).toInt())
+        setMeasuredDimension(MeasureSpec.getSize(wm), dp(p.kbHeight.toFloat()).toInt())
     }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
@@ -360,7 +434,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 "c" -> {
                     var t = k.label
                     if (shift > 0 && !sym) t = t.uppercase()
-                    text(c, t, cx, cy, dp(21f))
+                    text(c, t, cx, cy, dp(p.keyTextSize.toFloat()))
                     val hn = k.hint
                     if (hn != null) {
                         paint.alpha = 150
@@ -369,7 +443,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 }
                 "SPACE" -> {
                     paint.alpha = 190
-                    text(c, k.label, cx, cy, dp(14f))
+                    text(c, k.label, cx, cy, dp((p.keyTextSize - 7).toFloat()))
                 }
                 "PASTE" -> {
                     val empty = lastClip.isEmpty()
@@ -380,7 +454,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                     val t = if (n < t0.length) t0.substring(0, maxOf(0, n - 1)) + "…" else t0
                     text(c, t, cx, cy, dp(14f))
                 }
-                else -> text(c, k.label, cx, cy, dp(14f))
+                else -> text(c, k.label, cx, cy, dp((p.keyTextSize - 7).toFloat()))
             }
         }
         val pk = pressed
@@ -397,7 +471,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
             paint.color = cDark
             var t = pk.label
             if (shift > 0 && !sym) t = t.uppercase()
-            text(c, t, r.centerX(), r.centerY(), dp(28f))
+            text(c, t, r.centerX(), r.centerY(), dp((p.keyTextSize + 7).toFloat()))
         }
     }
 
@@ -461,10 +535,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 p.lang = lang
                 rebuild()
             }
-            "SPACE" -> {
-                svc.type(" ")
-                svc.afterType()
-            }
+            "SPACE" -> svc.space()
             "ENTER" -> svc.enter()
             "CLIPS" -> svc.showClips()
             "PASTE" -> if (lastClip.isNotEmpty()) svc.type(lastClip)
@@ -504,6 +575,7 @@ class KeyboardService : InputMethodService() {
     private lateinit var kb: KbView
     private lateinit var panelRoot: LinearLayout
     private var cm: ClipboardManager? = null
+    private val fixer = AutoFix()
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { grabClip() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -556,6 +628,28 @@ class KeyboardService : InputMethodService() {
         currentInputConnection?.commitText(t, 1)
     }
 
+    fun space() {
+        if (prefs.autoFix) fixLastWord()
+        type(" ")
+    }
+
+    private fun currentWord(): String {
+        val before = currentInputConnection?.getTextBeforeCursor(40, 0)?.toString() ?: return ""
+        val last = before.substringAfterLast(' ', "").substringAfterLast('\n', "")
+        return last
+    }
+
+    private fun fixLastWord() {
+        val w = currentWord()
+        if (w.length < 3) return
+        if (!w.all { it.isLetter() }) return
+        val fixed = fixer.fix(w, prefs.lang) ?: return
+        val ic = currentInputConnection ?: return
+        ic.deleteSurroundingTextInCodePoints(w.length, 0)
+        val out = if (w.first().isUpperCase()) fixed.replaceFirstChar { it.uppercase() } else fixed
+        ic.commitText(out, 1)
+    }
+
     fun del() {
         val ic = currentInputConnection ?: return
         val sel = ic.getSelectedText(0)
@@ -564,6 +658,7 @@ class KeyboardService : InputMethodService() {
     }
 
     fun enter() {
+        if (prefs.autoFix) fixLastWord()
         val ic = currentInputConnection ?: return
         val ei = currentInputEditorInfo
         val a = if (ei != null) ei.imeOptions and EditorInfo.IME_MASK_ACTION else EditorInfo.IME_ACTION_NONE
@@ -617,8 +712,7 @@ class KeyboardService : InputMethodService() {
             if (t.isBlank()) return
             prefs.addClip(t)
             if (::kb.isInitialized) kb.setLastClip(t)
-        } catch (e: Exception) {
-        }
+        } catch (e: Exception) {}
     }
 
     private fun rr(col: Int, r: Int): GradientDrawable {
@@ -709,7 +803,7 @@ class KeyboardService : InputMethodService() {
     }
 }
 
-// ---------- Экран настроек ----------
+// ---------- Экран настроек (тёмный) ----------
 
 class SettingsActivity : Activity() {
     private lateinit var p: Prefs
@@ -717,6 +811,11 @@ class SettingsActivity : Activity() {
     private lateinit var clipInfo: TextView
     private lateinit var colorBox: View
     private lateinit var hexField: EditText
+
+    private val bgColor = Color.parseColor("#121212")
+    private val cardColor = Color.parseColor("#1E1E1E")
+    private val textColor = Color.parseColor("#FFFFFF")
+    private val subColor = Color.parseColor("#A0A0A0")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -733,6 +832,7 @@ class SettingsActivity : Activity() {
         super.onCreate(s)
         p = Prefs(this)
         val sv = ScrollView(this)
+        sv.setBackgroundColor(bgColor)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16), dp(16), dp(16), dp(32))
@@ -741,22 +841,33 @@ class SettingsActivity : Activity() {
         build(col)
     }
 
-    
-      private fun head(c: LinearLayout, t: String) {
+    private fun card(c: LinearLayout): LinearLayout {
+        val v = LinearLayout(this)
+        v.orientation = LinearLayout.VERTICAL
+        v.setPadding(dp(14), dp(10), dp(14), dp(10))
+        v.background = rr(cardColor, 16)
+        val lp = LinearLayout.LayoutParams(-1, -2)
+        lp.setMargins(0, dp(6), 0, dp(6))
+        c.addView(v, lp)
+        return v
+    }
+
+    private fun head(c: LinearLayout, t: String) {
         val v = TextView(this)
         v.text = t
         v.textSize = 18f
+        v.setTextColor(textColor)
         v.setTypeface(null, Typeface.BOLD)
-        v.setPadding(0, dp(22), 0, dp(6))
+        v.setPadding(0, dp(18), 0, dp(6))
         c.addView(v)
     }
 
     private fun note(c: LinearLayout, t: String) {
         val v = TextView(this)
         v.text = t
-        v.textSize = 14f
-        v.setTextColor(Color.parseColor("#666666"))
-        v.setPadding(0, 0, 0, dp(6))
+        v.textSize = 13f
+        v.setTextColor(subColor)
+        v.setPadding(0, dp(4), 0, dp(6))
         c.addView(v)
     }
 
@@ -764,13 +875,18 @@ class SettingsActivity : Activity() {
         val b = Button(this)
         b.text = t
         b.isAllCaps = false
+        b.setTextColor(textColor)
+        b.background = rr(Color.parseColor("#2C2C2C"), 12)
         b.setOnClickListener { f() }
-        c.addView(b)
+        val lp = LinearLayout.LayoutParams(-1, -2)
+        lp.setMargins(0, dp(4), 0, dp(4))
+        c.addView(b, lp)
     }
 
     private fun seek(c: LinearLayout, label: String, min: Int, max: Int, cur: Int, unit: String, onChange: (Int) -> Unit) {
         val t = TextView(this)
         t.text = "$label: $cur$unit"
+        t.setTextColor(textColor)
         c.addView(t)
         val s = SeekBar(this)
         s.max = max - min
@@ -801,28 +917,39 @@ class SettingsActivity : Activity() {
     private fun build(col: LinearLayout) {
         val title = TextView(this)
         title.text = "Nebula"
-        title.textSize = 26f
+        title.textSize = 28f
+        title.setTextColor(textColor)
         title.setTypeface(null, Typeface.BOLD)
         col.addView(title)
 
+        // Подключение
         head(col, "Подключение")
-        note(col, "Сначала включи клавиатуру, потом выбери её текущей.")
-        btn(col, "1. Включить в настройках") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-        btn(col, "2. Выбрать клавиатуру") {
+        val cConn = card(col)
+        note(cConn, "Сначала включи клавиатуру в настройках, потом выбери её текущей.")
+        btn(cConn, "1. Включить в настройках") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+        btn(cConn, "2. Выбрать клавиатуру") {
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
         val test = EditText(this)
         test.hint = "Нажми сюда и проверь клавиатуру"
-        col.addView(test)
+        test.setTextColor(textColor)
+        test.setHintTextColor(subColor)
+        test.background = rr(Color.parseColor("#2C2C2C"), 12)
+        test.setPadding(dp(12), dp(10), dp(12), dp(10))
+        cConn.addView(test, LinearLayout.LayoutParams(-1, -2))
 
+        // Цвет
         head(col, "Цвет")
+        val cColor = card(col)
         colorBox = View(this)
-        col.addView(colorBox, LinearLayout.LayoutParams(-1, dp(36)))
+        cColor.addView(colorBox, LinearLayout.LayoutParams(-1, dp(36)))
         val colors = intArrayOf(
             0xFF8E6BE8.toInt(), 0xFF4C8DF6.toInt(), 0xFF1FB5A8.toInt(), 0xFF4CAF50.toInt(), 0xFFE8B923.toInt(),
             0xFFF08A24.toInt(), 0xFFE5484D.toInt(), 0xFFE0559F.toInt(), 0xFF8A8A8A.toInt(), 0xFF3A3A3A.toInt()
         )
         hexField = EditText(this)
+        hexField.setTextColor(textColor)
+        hexField.setHintTextColor(subColor)
         for (part in colors.toList().chunked(5)) {
             val row = LinearLayout(this)
             row.orientation = LinearLayout.HORIZONTAL
@@ -837,7 +964,7 @@ class SettingsActivity : Activity() {
                 lp.setMargins(dp(4), dp(8), dp(4), dp(4))
                 row.addView(v, lp)
             }
-            col.addView(row)
+            cColor.addView(row)
         }
         val hexRow = LinearLayout(this)
         hexRow.orientation = LinearLayout.HORIZONTAL
@@ -847,6 +974,8 @@ class SettingsActivity : Activity() {
         val ok = Button(this)
         ok.text = "Применить"
         ok.isAllCaps = false
+        ok.setTextColor(textColor)
+        ok.background = rr(Color.parseColor("#2C2C2C"), 12)
         ok.setOnClickListener {
             try {
                 p.color = Color.parseColor(hexField.text.toString().trim()) or 0xFF000000.toInt()
@@ -856,43 +985,71 @@ class SettingsActivity : Activity() {
             }
         }
         hexRow.addView(ok)
-        col.addView(hexRow)
+        cColor.addView(hexRow)
         showColor()
 
+        // Фон
         head(col, "Своя картинка")
+        val cBg = card(col)
         imgInfo = TextView(this)
-        col.addView(imgInfo)
-        btn(col, "Выбрать картинку") {
+        imgInfo.setTextColor(textColor)
+        cBg.addView(imgInfo)
+        btn(cBg, "Выбрать картинку") {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
             i.addCategory(Intent.CATEGORY_OPENABLE)
             i.type = "image/*"
             startActivityForResult(i, 1)
         }
-        btn(col, "Убрать картинку") {
+        btn(cBg, "Убрать картинку") {
             p.bgFile.delete()
             refreshInfo()
         }
-        seek(col, "Прозрачность клавиш", 25, 100, p.keyAlpha, "%") { p.keyAlpha = it }
+        seek(cBg, "Прозрачность клавиш", 25, 100, p.keyAlpha, "%") { p.keyAlpha = it }
 
+        // Размер
+        head(col, "Размер клавиатуры и клавиш")
+        val cSize = card(col)
+        seek(cSize, "Высота клавиатуры", 180, 420, p.kbHeight, " dp") { p.kbHeight = it }
+        seek(cSize, "Размер текста клавиш", 14, 30, p.keyTextSize, " sp") { p.keyTextSize = it }
+        note(cSize, "Изменения применяются, когда клавиатура откроется заново.")
+
+        // Автозамена
+        head(col, "Автозамена опечаток")
+        val cFix = card(col)
+        val af = Switch(this)
+        af.text = "Исправлять опечатки автоматически"
+        af.setTextColor(textColor)
+        af.isChecked = p.autoFix
+        af.setOnCheckedChangeListener { _, v -> p.autoFix = v }
+        cFix.addView(af)
+        note(cFix, "Если напечатать слово с опечаткой и нажать пробел, оно заменится на правильное (например, «превет» → «привет»).")
+
+        // Вибрация
         head(col, "Виброотклик")
+        val cVib = card(col)
         val sw = Switch(this)
         sw.text = "Вибрация при нажатии"
+        sw.setTextColor(textColor)
         sw.isChecked = p.vib
         sw.setOnCheckedChangeListener { _, v -> p.vib = v }
-        col.addView(sw)
-        seek(col, "Сила (длительность)", 5, 60, p.vibMs, " мс") { p.vibMs = it }
-        btn(col, "Проверить вибрацию") { vibrate(this, p.vibMs) }
+        cVib.addView(sw)
+        seek(cVib, "Сила (длительность)", 5, 60, p.vibMs, " мс") { p.vibMs = it }
+        btn(cVib, "Проверить вибрацию") { vibrate(this, p.vibMs) }
 
+        // Буфер
         head(col, "Буфер обмена")
+        val cClip = card(col)
         val cs = Switch(this)
         cs.text = "Запоминать историю буфера"
+        cs.setTextColor(textColor)
         cs.isChecked = p.clipOn
         cs.setOnCheckedChangeListener { _, v -> p.clipOn = v }
-        col.addView(cs)
-        note(col, "История хранится на телефоне и не сбрасывается при перезапуске. Она пополняется, пока эта клавиатура выбрана текущей. Тексты, которые приложение пометило секретными, не сохраняются. В клавиатуре нажми «Буфер»: короткое нажатие вставляет запись, долгое удаляет её.")
+        cClip.addView(cs)
+        note(cClip, "История хранится на телефоне и не сбрасывается при перезапуске. В клавиатуре нажми «Буфер»: короткое нажатие вставляет запись, долгое удаляет её.")
         clipInfo = TextView(this)
-        col.addView(clipInfo)
-        btn(col, "Очистить историю") {
+        clipInfo.setTextColor(textColor)
+        cClip.addView(clipInfo)
+        btn(cClip, "Очистить историю") {
             p.saveClips(emptyList())
             refreshInfo()
         }
