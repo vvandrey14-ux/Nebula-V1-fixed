@@ -182,7 +182,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
         invalidate()
     }
 
-    fun setShift(v: Int) {
+    fun applyShift(v: Int) {
         if (shift != v) {
             shift = v
             invalidate()
