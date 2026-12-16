@@ -602,7 +602,7 @@ class KeyboardService : InputMethodService() {
         if (!autoCapOk()) return
         val b = currentInputConnection?.getTextBeforeCursor(3, 0)?.toString() ?: return
         val need = b.isEmpty() || b.endsWith("\n") || Regex("[.!?]\\s$").containsMatchIn(b)
-        kb.setShift(if (need) 1 else 0)
+        kb.applyShift(if (need) 1 else 0)
     }
 
     // ----- буфер обмена -----
