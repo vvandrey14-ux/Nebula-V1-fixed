@@ -741,7 +741,12 @@ class SettingsActivity : Activity() {
         build(col)
     }
 
-    private fun
+    }
+
+private fun head(c: LinearLayout, t: String) {
+    val v = TextView(this)
+    v.text = t
+    ...
       private fun head(c: LinearLayout, t: String) {
         val v = TextView(this)
         v.text = t
