@@ -1,4 +1,5 @@
 package com.example.mykeyboard
+
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
@@ -232,6 +233,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
     private var consumed = false
     private var lastShiftTap = 0L
     private var lastClip = ""
+    private var typedWord = StringBuilder()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val hd = Handler(Looper.getMainLooper())
     private var bg: Bitmap? = null
@@ -510,14 +512,17 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 when {
                     elapsed < 600 -> {
                         svc.del()
+                        if (typedWord.isNotEmpty()) typedWord.setLength(typedWord.length - 1)
                         hd.postDelayed(this, 60)
                     }
                     elapsed < 1500 -> {
                         svc.delWord()
+                        typedWord.setLength(0)
                         hd.postDelayed(this, 90)
                     }
                     else -> {
                         svc.del()
+                        if (typedWord.isNotEmpty()) typedWord.setLength(typedWord.length - 1)
                         hd.postDelayed(this, 25)
                     }
                 }
@@ -543,6 +548,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
         if (k.act == "DEL") {
             delStart = SystemClock.uptimeMillis()
             svc.del()
+            if (typedWord.isNotEmpty()) typedWord.setLength(typedWord.length - 1)
             startDelRepeat()
         } else if (hnt != null) {
             hd.postDelayed({
@@ -562,7 +568,8 @@ class KbView(private val svc: KeyboardService) : View(svc) {
             hd.postDelayed({
                 if (!consumed && pressed?.act == "SPACE") {
                     consumed = true
-                    svc.space()
+                    svc.spaceWithWord(typedWord.toString())
+                    typedWord.setLength(0)
                 }
             }, 250)
         }
@@ -570,6 +577,11 @@ class KbView(private val svc: KeyboardService) : View(svc) {
 
     private fun typeKey(label: String) {
         val t = if (shift > 0 && !sym) label.uppercase() else label
+        if (t.length == 1 && t[0].isLetter()) {
+            typedWord.append(t)
+        } else {
+            typedWord.setLength(0)
+        }
         svc.type(t)
         if (shift == 1) shift = 0
         svc.afterType()
@@ -599,9 +611,16 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 rebuild()
             }
             "SPACE" -> {
-                if (!consumed) svc.space()
+                if (!consumed) {
+                    svc.spaceWithWord(typedWord.toString())
+                    typedWord.setLength(0)
+                }
             }
-            "ENTER" -> svc.enter()
+            "ENTER" -> {
+                svc.spaceWithWord(typedWord.toString())
+                typedWord.setLength(0)
+                svc.enter()
+            }
             "CLIPS" -> svc.showClips()
             "PASTE" -> if (lastClip.isNotEmpty()) svc.type(lastClip)
         }
@@ -649,7 +668,8 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 consumed = false
                 if (k != null && !wasDragging) {
                     if (k.act == "SPACE") {
-                        svc.space()
+                        svc.spaceWithWord(typedWord.toString())
+                        typedWord.setLength(0)
                     } else if (k.act != "DEL") {
                         fire(k)
                     }
@@ -740,24 +760,24 @@ class KeyboardService : InputMethodService() {
     }
 
     fun space() {
-        if (prefs.autoFix) fixLastWord()
         currentInputConnection?.commitText(" ", 1)
         afterType()
     }
 
-    private fun fixLastWord() {
-        val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: return
-        val w = before.substringAfterLast(' ', "").substringAfterLast('\n', "")
-        if (w.length < 2) return
-        if (!w.all { it.isLetter() }) return
-
-        val fixed = fixer.fix(w, prefs.lang) ?: return
-        if (fixed.equals(w, ignoreCase = true)) return
-
-        ic.deleteSurroundingTextInCodePoints(w.length, 0)
-        val out = if (w.first().isUpperCase()) fixed.replaceFirstChar { it.uppercase() } else fixed
-        ic.commitText(out, 1)
+    fun spaceWithWord(word: String) {
+        if (prefs.autoFix && word.length >= 2) {
+            val fixed = fixer.fix(word, prefs.lang)
+            if (fixed != null && !fixed.equals(word, ignoreCase = true)) {
+                val ic = currentInputConnection
+                if (ic != null) {
+                    ic.deleteSurroundingTextInCodePoints(word.length, 0)
+                    val out = if (word.first().isUpperCase()) fixed.replaceFirstChar { it.uppercase() } else fixed
+                    ic.commitText(out, 1)
+                }
+            }
+        }
+        currentInputConnection?.commitText(" ", 1)
+        afterType()
     }
 
     fun moveCursorLeft() {
@@ -804,7 +824,6 @@ class KeyboardService : InputMethodService() {
     }
 
     fun enter() {
-        if (prefs.autoFix) fixLastWord()
         val ic = currentInputConnection ?: return
         val ei = currentInputEditorInfo
         val a = if (ei != null) ei.imeOptions and EditorInfo.IME_MASK_ACTION else EditorInfo.IME_ACTION_NONE
@@ -845,8 +864,6 @@ class KeyboardService : InputMethodService() {
         val need = b.isEmpty() || b.endsWith("\n") || Regex("[.!?]\\s$").containsMatchIn(b)
         kb.applyShift(if (need) 1 else 0)
     }
-
-    // ----- буфер обмена -----
 
     private fun grabClip() {
         if (!prefs.clipOn) return
