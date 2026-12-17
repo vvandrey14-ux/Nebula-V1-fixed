@@ -33,11 +33,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.view.textservice.SentenceSuggestionsInfo
-import android.view.textservice.SpellCheckerSession
-import android.view.textservice.SuggestionsInfo
-import android.view.textservice.TextInfo
-import android.view.textservice.TextServicesManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -133,66 +128,89 @@ fun vibrate(ctx: Context, ms: Int) {
     } catch (e: Exception) {}
 }
 
-// ---------- Автозамена через системную орфографию ----------
+// ---------- Автозамена (словарь) ----------
 
-class AutoFix(private val ctx: Context) : SpellCheckerSession.SpellCheckerSessionListener {
-    private var session: SpellCheckerSession? = null
-    private var pendingWord: String = ""
-    private var pendingLang: String = "ru"
-    private var onResult: ((String) -> Unit)? = null
+class AutoFix {
+    private val ru = listOf(
+        "привет", "пока", "спасибо", "пожалуйста", "да", "нет", "хорошо", "плохо",
+        "сегодня", "завтра", "вчера", "сейчас", "потом", "здесь", "там", "это", "как",
+        "что", "где", "когда", "почему", "зачем", "можно", "нельзя", "надо", "нужно",
+        "хочу", "буду", "будешь", "есть", "много", "мало", "очень", "просто",
+        "работа", "дом", "телефон", "сообщение", "напиши", "позвони", "подожди",
+        "понял", "поняла", "сделал", "сделала", "иду", "еду", "готово", "ладно",
+        "давай", "нормально", "класс", "супер", "круто", "жаль", "извини",
+        "время", "день", "вечер", "утро", "ночь", "неделя", "месяц", "год",
+        "деньги", "вопрос", "ответ", "правда", "люблю", "скучаю",
+        "здравствуйте", "удачи", "успехов", "пожалуйста", "делать", "делаю",
+        "делаешь", "сделать", "звонить", "писать", "читать", "смотреть", "знать",
+        "понимать", "думать", "хотеть", "мочь", "идти", "ехать", "жить", "быть"
+    )
+    private val en = listOf(
+        "hello", "hi", "bye", "thanks", "thank", "please", "yes", "no", "good", "bad",
+        "today", "tomorrow", "yesterday", "now", "later", "here", "there", "this", "that",
+        "how", "what", "where", "when", "why", "can", "cannot", "must", "need", "want",
+        "will", "have", "has", "many", "few", "very", "just", "work", "home", "phone",
+        "message", "write", "call", "wait", "got", "done", "ok", "okay", "let", "go",
+        "fine", "great", "cool", "sorry", "time", "day", "evening", "morning", "night",
+        "week", "month", "year", "money", "question", "answer", "true", "false", "love",
+        "miss", "welcome", "goodbye", "luck", "success"
+    )
+    private val direct = mapOf(
+        "превет" to "привет",
+        "превед" to "привет",
+        "привт" to "привет",
+        "спсибо" to "спасибо",
+        "спасиб" to "спасибо",
+        "пжалуйста" to "пожалуйста",
+        "пожалуста" to "пожалуйста",
+        "сегодн" to "сегодня",
+        "щас" to "сейчас",
+        "чо" to "что",
+        "че" to "что",
+        "зделал" to "сделал",
+        "зделать" to "сделать",
+        "наверно" to "наверное",
+        "вообщем" to "в общем",
+        "крч" to "короче",
+        "пжлст" to "пожалуйста",
+        "пж" to "пожалуйста"
+    )
 
-    init {
-        try {
-            val tsm = ctx.getSystemService(Context.TEXT_SERVICES_MANAGER_SERVICE) as TextServicesManager
-            session = tsm.newSpellCheckerSession(null, null, this, true)
-        } catch (e: Exception) {
+    private fun dist(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        val d = Array(m + 1) { IntArray(n + 1) }
+        for (i in 0..m) d[i][0] = i
+        for (j in 0..n) d[0][j] = j
+        for (i in 1..m) {
+            for (j in 1..n) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            }
         }
+        return d[m][n]
     }
 
-    fun check(word: String, lang: String, callback: (String) -> Unit) {
-        pendingWord = word
-        pendingLang = lang
-        onResult = callback
-        val s = session
-        if (s == null) {
-            callback(word)
-            return
-        }
-        try {
-            s.getSuggestions(TextInfo(word), 5)
-        } catch (e: Exception) {
-            callback(word)
-        }
-    }
+    fun fix(word: String, lang: String): String? {
+        val w = word.trim().lowercase()
+        if (w.length < 2) return null
+        val dict = if (lang == "ru") ru else en
+        if (dict.contains(w)) return null
+        direct[w]?.let { return it }
+        if (w.length < 3) return null
 
-    override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {
-        if (results == null || results.isEmpty()) {
-            onResult?.invoke(pendingWord)
-            return
+        var best: String? = null
+        var bestD = 99
+        for (d in dict) {
+            val k = dist(w, d)
+            if (k < bestD) {
+                bestD = k
+                best = d
+            }
         }
-        val info = results[0]
-        val attrs = info.suggestionsAttributes
-        val isInDict = (attrs and SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY) != 0
-        if (isInDict) {
-            onResult?.invoke(pendingWord)
-            return
-        }
-        if (info.suggestionsCount > 0) {
-            val sug = info.getSuggestion(0)
-            onResult?.invoke(sug)
-        } else {
-            onResult?.invoke(pendingWord)
-        }
-    }
-
-    override fun onGetSentenceSuggestions(results: Array<out SentenceSuggestionsInfo>?) {
-    }
-
-    fun close() {
-        try {
-            session?.close()
-        } catch (e: Exception) {}
-        session = null
+        val limit = if (w.length <= 4) 1 else 2
+        if (best != null && bestD <= limit) return best
+        return null
     }
 }
 
@@ -353,6 +371,37 @@ class KbView(private val svc: KeyboardService) : View(svc) {
         c.drawText(t, cx, cy - (paint.ascent() + paint.descent()) / 2, paint)
     }
 
+    // ---- Liquid Glass отрисовка клавиши ----
+    private fun drawGlassKey(c: Canvas, r: RectF, base: Int, pressed: Boolean) {
+        val rad = dp(14f)
+
+        // базовый полупрозрачный фон
+        paint.style = Paint.Style.FILL
+        paint.color = base
+        paint.alpha = keyA
+        c.drawRoundRect(r, rad, rad, paint)
+
+        // верхний блик
+        val top = RectF(r.left, r.top, r.right, r.top + r.height() * 0.45f)
+        paint.color = Color.WHITE
+        paint.alpha = if (pressed) 55 else 28
+        c.drawRoundRect(top, rad, rad, paint)
+
+        // нижняя тень
+        val bot = RectF(r.left, r.bottom - r.height() * 0.35f, r.right, r.bottom)
+        paint.color = Color.BLACK
+        paint.alpha = if (pressed) 35 else 45
+        c.drawRoundRect(bot, rad, rad, paint)
+
+        // тонкая обводка
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(1f)
+        paint.color = Color.WHITE
+        paint.alpha = if (pressed) 90 else 60
+        c.drawRoundRect(r, rad, rad, paint)
+        paint.style = Paint.Style.FILL
+    }
+
     private fun icon(c: Canvas, act: String, cx: Float, cy: Float, col: Int, filled: Boolean) {
         val s = dp(9f)
         paint.color = col
@@ -427,10 +476,9 @@ class KbView(private val svc: KeyboardService) : View(svc) {
             }
             if (k.act == "SHIFT" && shift > 0) col = cPress
             if (on) col = cPress
-            paint.style = Paint.Style.FILL
-            paint.color = col
-            paint.alpha = keyA
-            c.drawRoundRect(k.r, dp(10f), dp(10f), paint)
+
+            drawGlassKey(c, k.r, col, on)
+
             val cx = k.r.centerX()
             val cy = k.r.centerY()
             val fg = if (k.act == "ENTER" || on) cDark else Color.WHITE
@@ -678,7 +726,7 @@ class KeyboardService : InputMethodService() {
     private lateinit var kb: KbView
     private lateinit var panelRoot: LinearLayout
     private var cm: ClipboardManager? = null
-    private var fixer: AutoFix? = null
+    private val fixer = AutoFix()
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { grabClip() }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -686,14 +734,12 @@ class KeyboardService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        fixer = AutoFix(this)
         cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm?.addPrimaryClipChangedListener(clipListener)
     }
 
     override fun onDestroy() {
         cm?.removePrimaryClipChangedListener(clipListener)
-        fixer?.close()
         super.onDestroy()
     }
 
@@ -745,19 +791,14 @@ class KeyboardService : InputMethodService() {
 
     fun spaceWithWord(word: String) {
         if (prefs.autoFix && word.length >= 2) {
-            val f = fixer
-            if (f != null) {
-                f.check(word, prefs.lang) { fixed ->
-                    val ic = currentInputConnection
-                    if (ic != null && !fixed.equals(word, ignoreCase = true)) {
-                        ic.deleteSurroundingTextInCodePoints(word.length, 0)
-                        val out = if (word.first().isUpperCase()) fixed.replaceFirstChar { it.uppercase() } else fixed
-                        ic.commitText(out, 1)
-                    }
-                    ic?.commitText(" ", 1)
-                    afterType()
+            val fixed = fixer.fix(word, prefs.lang)
+            if (fixed != null && !fixed.equals(word, ignoreCase = true)) {
+                val ic = currentInputConnection
+                if (ic != null) {
+                    ic.deleteSurroundingTextInCodePoints(word.length, 0)
+                    val out = if (word.first().isUpperCase()) fixed.replaceFirstChar { it.uppercase() } else fixed
+                    ic.commitText(out, 1)
                 }
-                return
             }
         }
         currentInputConnection?.commitText(" ", 1)
@@ -950,7 +991,7 @@ class KeyboardService : InputMethodService() {
     }
 }
 
-// ---------- Экран настроек (тёмный) ----------
+// ---------- Экран настроек ----------
 
 class SettingsActivity : Activity() {
     private lateinit var p: Prefs
@@ -1165,7 +1206,7 @@ class SettingsActivity : Activity() {
         af.isChecked = p.autoFix
         af.setOnCheckedChangeListener { _, v -> p.autoFix = v }
         cFix.addView(af)
-        note(cFix, "Используется системная проверка орфографии Android. Если слово с опечаткой — при пробеле оно заменится на первое правильное. Работает для любого слова из системного словаря.")
+        note(cFix, "Если напечатать слово с опечаткой и нажать пробел, оно заменится на правильное (например, «превет» → «привет»).")
 
         head(col, "Виброотклик")
         val cVib = card(col)
