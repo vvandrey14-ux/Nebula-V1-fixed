@@ -1,5 +1,4 @@
 package com.example.mykeyboard
-
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
@@ -74,6 +73,9 @@ class Prefs(private val ctx: Context) {
     var keyTextSize: Int
         get() = sp.getInt("keyTextSize", 21)
         set(v) { sp.edit().putInt("keyTextSize", v).apply() }
+    var keyGap: Int
+        get() = sp.getInt("keyGap", 5)
+        set(v) { sp.edit().putInt("keyGap", v).apply() }
     var autoFix: Boolean
         get() = sp.getBoolean("autoFix", true)
         set(v) { sp.edit().putBoolean("autoFix", v).apply() }
@@ -125,7 +127,7 @@ fun vibrate(ctx: Context, ms: Int) {
     } catch (e: Exception) {}
 }
 
-// ---------- Автозамена опечаток ----------
+// ---------- Автозамена ----------
 
 class AutoFix {
     private val ru = listOf(
@@ -138,7 +140,9 @@ class AutoFix {
         "давай", "нормально", "класс", "супер", "круто", "жаль", "извини",
         "время", "день", "вечер", "утро", "ночь", "неделя", "месяц", "год",
         "деньги", "вопрос", "ответ", "правда", "люблю", "скучаю",
-        "здравствуйте", "удачи", "успехов", "пожалуйста", "привет"
+        "здравствуйте", "удачи", "успехов", "пожалуйста", "делать", "делаю",
+        "делаешь", "сделать", "звонить", "писать", "читать", "смотреть", "знать",
+        "понимать", "думать", "хотеть", "мочь", "идти", "ехать", "жить", "быть"
     )
     private val en = listOf(
         "hello", "hi", "bye", "thanks", "thank", "please", "yes", "no", "good", "bad",
@@ -149,6 +153,26 @@ class AutoFix {
         "fine", "great", "cool", "sorry", "time", "day", "evening", "morning", "night",
         "week", "month", "year", "money", "question", "answer", "true", "false", "love",
         "miss", "welcome", "goodbye", "luck", "success"
+    )
+    private val direct = mapOf(
+        "превет" to "привет",
+        "превед" to "привет",
+        "привт" to "привет",
+        "спсибо" to "спасибо",
+        "спасиб" to "спасибо",
+        "пжалуйста" to "пожалуйста",
+        "пожалуста" to "пожалуйста",
+        "сегодн" to "сегодня",
+        "щас" to "сейчас",
+        "чо" to "что",
+        "че" to "что",
+        "зделал" to "сделал",
+        "зделать" to "сделать",
+        "наверно" to "наверное",
+        "вообщем" to "в общем",
+        "крч" to "короче",
+        "пжлст" to "пожалуйста",
+        "пж" to "пожалуйста"
     )
 
     private fun dist(a: String, b: String): Int {
@@ -167,10 +191,13 @@ class AutoFix {
     }
 
     fun fix(word: String, lang: String): String? {
-        if (word.length < 3) return null
-        val w = word.lowercase()
+        val w = word.trim().lowercase()
+        if (w.length < 2) return null
         val dict = if (lang == "ru") ru else en
         if (dict.contains(w)) return null
+        direct[w]?.let { return it }
+        if (w.length < 3) return null
+
         var best: String? = null
         var bestD = 99
         for (d in dict) {
@@ -180,14 +207,8 @@ class AutoFix {
                 best = d
             }
         }
-        val limit = when {
-            w.length <= 4 -> 1
-            w.length <= 7 -> 2
-            else -> 2
-        }
-        if (best != null && bestD <= limit) {
-            return best
-        }
+        val limit = if (w.length <= 4) 1 else 2
+        if (best != null && bestD <= limit) return best
         return null
     }
 }
@@ -221,12 +242,13 @@ class KbView(private val svc: KeyboardService) : View(svc) {
     private var cPress = 0
     private var cDark = 0
     private var keyA = 255
-    private val rep = object : Runnable {
-        override fun run() {
-            svc.del()
-            hd.postDelayed(this, 50)
-        }
-    }
+
+    private var spaceDownX = 0f
+    private var spaceLastMove = 0f
+    private var spaceDragging = false
+
+    private var delStart = 0L
+    private var delRunnable: Runnable? = null
 
     init {
         reloadTheme()
@@ -309,7 +331,7 @@ class KbView(private val svc: KeyboardService) : View(svc) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val pad = dp(4f)
-        val gap = dp(5f)
+        val gap = dp(p.keyGap.toFloat())
         val sh = dp(40f)
         val rh = (h - sh - pad) / rows.size
         for ((i, row) in rows.withIndex()) {
@@ -480,6 +502,36 @@ class KbView(private val svc: KeyboardService) : View(svc) {
         return null
     }
 
+    private fun startDelRepeat() {
+        stopDelRepeat()
+        val r = object : Runnable {
+            override fun run() {
+                val elapsed = SystemClock.uptimeMillis() - delStart
+                when {
+                    elapsed < 600 -> {
+                        svc.del()
+                        hd.postDelayed(this, 60)
+                    }
+                    elapsed < 1500 -> {
+                        svc.delWord()
+                        hd.postDelayed(this, 90)
+                    }
+                    else -> {
+                        svc.del()
+                        hd.postDelayed(this, 25)
+                    }
+                }
+            }
+        }
+        delRunnable = r
+        hd.postDelayed(r, 400)
+    }
+
+    private fun stopDelRepeat() {
+        delRunnable?.let { hd.removeCallbacks(it) }
+        delRunnable = null
+    }
+
     private fun down(k: Key?) {
         hd.removeCallbacksAndMessages(null)
         consumed = false
@@ -489,8 +541,9 @@ class KbView(private val svc: KeyboardService) : View(svc) {
         svc.buzz()
         val hnt = k.hint
         if (k.act == "DEL") {
+            delStart = SystemClock.uptimeMillis()
             svc.del()
-            hd.postDelayed(rep, 400)
+            startDelRepeat()
         } else if (hnt != null) {
             hd.postDelayed({
                 consumed = true
@@ -502,6 +555,16 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 consumed = true
                 svc.pickIme()
             }, 500)
+        } else if (k.act == "SPACE") {
+            spaceDownX = 0f
+            spaceLastMove = 0f
+            spaceDragging = false
+            hd.postDelayed({
+                if (!consumed && pressed?.act == "SPACE") {
+                    consumed = true
+                    svc.space()
+                }
+            }, 250)
         }
     }
 
@@ -535,7 +598,9 @@ class KbView(private val svc: KeyboardService) : View(svc) {
                 p.lang = lang
                 rebuild()
             }
-            "SPACE" -> svc.space()
+            "SPACE" -> {
+                if (!consumed) svc.space()
+            }
             "ENTER" -> svc.enter()
             "CLIPS" -> svc.showClips()
             "PASTE" -> if (lastClip.isNotEmpty()) svc.type(lastClip)
@@ -544,23 +609,59 @@ class KbView(private val svc: KeyboardService) : View(svc) {
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> down(hit(e.x, e.y))
-            MotionEvent.ACTION_MOVE -> {
+            MotionEvent.ACTION_DOWN -> {
                 val k = hit(e.x, e.y)
-                if (k !== pressed) down(k)
+                down(k)
+                if (k?.act == "SPACE") {
+                    spaceDownX = e.x
+                    spaceLastMove = e.x
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val cur = pressed
+                if (cur != null && cur.act == "SPACE") {
+                    val dx = e.x - spaceLastMove
+                    if (!spaceDragging && Math.abs(e.x - spaceDownX) > dp(12f)) {
+                        spaceDragging = true
+                        hd.removeCallbacksAndMessages(null)
+                    }
+                    if (spaceDragging) {
+                        val steps = (dx / dp(14f)).toInt()
+                        if (steps != 0) {
+                            repeat(Math.abs(steps)) {
+                                if (steps > 0) svc.moveCursorRight() else svc.moveCursorLeft()
+                            }
+                            spaceLastMove = e.x
+                        }
+                    }
+                } else {
+                    val k = hit(e.x, e.y)
+                    if (k !== pressed) down(k)
+                }
             }
             MotionEvent.ACTION_UP -> {
                 val k = pressed
+                val wasDragging = spaceDragging
+                stopDelRepeat()
                 hd.removeCallbacksAndMessages(null)
                 pressed = null
-                if (k != null && !consumed && k.act != "DEL") fire(k)
+                spaceDragging = false
                 consumed = false
+                if (k != null && !wasDragging) {
+                    if (k.act == "SPACE") {
+                        svc.space()
+                    } else if (k.act != "DEL") {
+                        fire(k)
+                    }
+                }
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
+                stopDelRepeat()
                 hd.removeCallbacksAndMessages(null)
                 pressed = null
                 consumed = false
+                spaceDragging = false
                 invalidate()
             }
         }
@@ -625,35 +726,80 @@ class KeyboardService : InputMethodService() {
     }
 
     fun type(t: String) {
-        currentInputConnection?.commitText(t, 1)
+        val ic = currentInputConnection ?: return
+        if (t.length == 1 && ",.!?;:".contains(t)) {
+            ic.commitText(t, 1)
+            val after = ic.getTextAfterCursor(2, 0)?.toString() ?: ""
+            if (after.isEmpty() || !after.startsWith(" ")) {
+                ic.commitText(" ", 1)
+            }
+        } else {
+            ic.commitText(t, 1)
+        }
+        afterType()
     }
 
     fun space() {
         if (prefs.autoFix) fixLastWord()
-        type(" ")
-    }
-
-    private fun currentWord(): String {
-        val before = currentInputConnection?.getTextBeforeCursor(40, 0)?.toString() ?: return ""
-        val last = before.substringAfterLast(' ', "").substringAfterLast('\n', "")
-        return last
+        currentInputConnection?.commitText(" ", 1)
+        afterType()
     }
 
     private fun fixLastWord() {
-        val w = currentWord()
-        if (w.length < 3) return
-        if (!w.all { it.isLetter() }) return
-        val fixed = fixer.fix(w, prefs.lang) ?: return
         val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(60, 0)?.toString() ?: return
+        val w = before.substringAfterLast(' ', "").substringAfterLast('\n', "")
+        if (w.length < 2) return
+        if (!w.all { it.isLetter() }) return
+
+        val fixed = fixer.fix(w, prefs.lang) ?: return
+        if (fixed.equals(w, ignoreCase = true)) return
+
         ic.deleteSurroundingTextInCodePoints(w.length, 0)
         val out = if (w.first().isUpperCase()) fixed.replaceFirstChar { it.uppercase() } else fixed
         ic.commitText(out, 1)
+    }
+
+    fun moveCursorLeft() {
+        currentInputConnection?.let {
+            it.commitText("", 1)
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+        }
+    }
+
+    fun moveCursorRight() {
+        currentInputConnection?.let {
+            it.commitText("", 1)
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+        }
     }
 
     fun del() {
         val ic = currentInputConnection ?: return
         val sel = ic.getSelectedText(0)
         if (!sel.isNullOrEmpty()) ic.commitText("", 1) else ic.deleteSurroundingTextInCodePoints(1, 0)
+        afterType()
+    }
+
+    fun delWord() {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(40, 0)?.toString() ?: return
+        if (before.isEmpty()) return
+        var n = 0
+        var foundWord = false
+        for (i in before.length - 1 downTo 0) {
+            val ch = before[i]
+            if (ch.isWhitespace()) {
+                if (foundWord) break
+                n++
+            } else {
+                foundWord = true
+                n++
+            }
+        }
+        if (n > 0) {
+            ic.deleteSurroundingTextInCodePoints(n, 0)
+        }
         afterType()
     }
 
@@ -922,7 +1068,6 @@ class SettingsActivity : Activity() {
         title.setTypeface(null, Typeface.BOLD)
         col.addView(title)
 
-        // Подключение
         head(col, "Подключение")
         val cConn = card(col)
         note(cConn, "Сначала включи клавиатуру в настройках, потом выбери её текущей.")
@@ -938,7 +1083,6 @@ class SettingsActivity : Activity() {
         test.setPadding(dp(12), dp(10), dp(12), dp(10))
         cConn.addView(test, LinearLayout.LayoutParams(-1, -2))
 
-        // Цвет
         head(col, "Цвет")
         val cColor = card(col)
         colorBox = View(this)
@@ -988,7 +1132,6 @@ class SettingsActivity : Activity() {
         cColor.addView(hexRow)
         showColor()
 
-        // Фон
         head(col, "Своя картинка")
         val cBg = card(col)
         imgInfo = TextView(this)
@@ -1006,14 +1149,13 @@ class SettingsActivity : Activity() {
         }
         seek(cBg, "Прозрачность клавиш", 25, 100, p.keyAlpha, "%") { p.keyAlpha = it }
 
-        // Размер
         head(col, "Размер клавиатуры и клавиш")
         val cSize = card(col)
         seek(cSize, "Высота клавиатуры", 180, 420, p.kbHeight, " dp") { p.kbHeight = it }
         seek(cSize, "Размер текста клавиш", 14, 30, p.keyTextSize, " sp") { p.keyTextSize = it }
+        seek(cSize, "Ширина кнопок (отступ)", 1, 12, p.keyGap, " dp") { p.keyGap = it }
         note(cSize, "Изменения применяются, когда клавиатура откроется заново.")
 
-        // Автозамена
         head(col, "Автозамена опечаток")
         val cFix = card(col)
         val af = Switch(this)
@@ -1024,7 +1166,6 @@ class SettingsActivity : Activity() {
         cFix.addView(af)
         note(cFix, "Если напечатать слово с опечаткой и нажать пробел, оно заменится на правильное (например, «превет» → «привет»).")
 
-        // Вибрация
         head(col, "Виброотклик")
         val cVib = card(col)
         val sw = Switch(this)
@@ -1036,7 +1177,6 @@ class SettingsActivity : Activity() {
         seek(cVib, "Сила (длительность)", 5, 60, p.vibMs, " мс") { p.vibMs = it }
         btn(cVib, "Проверить вибрацию") { vibrate(this, p.vibMs) }
 
-        // Буфер
         head(col, "Буфер обмена")
         val cClip = card(col)
         val cs = Switch(this)
